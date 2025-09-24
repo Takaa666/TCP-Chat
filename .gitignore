@@ -1,0 +1,108 @@
+# ===================================================================
+# ## Visual Studio / .NET Core ##
+#
+# File .gitignore ini direkomendasikan untuk proyek Visual Studio dan .NET.
+# Ini mencakup file cache, hasil build, file user-specific, dan lainnya
+# yang tidak seharusnya dimasukkan ke dalam source control.
+# ===================================================================
+
+# User-specific files
+*.rsuser
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+
+# Build results
+[Dd]ebug/
+[Dd]ebugPublic/
+[Rr]elease/
+[Rr]eleases/
+x64/
+x86/
+[Aa][Rr][Mm]/
+[Aa][Rr][Mm]64/
+bld/
+[Bb]in/
+[Oo]bj/
+Log/
+Logs/
+
+# Visual Studio 2015/2017/2019/2022 cache/options
+.vs/
+# Bendera untuk memberitahu VS agar tidak menempatkan file .vs di direktori lain
+*.vsconfig
+
+# NuGet Packages
+# Abaikan folder packages, karena package akan di-restore saat build.
+*.nupkg
+.nuget/
+packages/
+
+# Test Results
+TestResults/
+*.trx
+*.coverlet.json
+
+# Files built by Visual Studio
+*_i.c
+*_p.c
+*_h.h
+*.ilk
+*.meta
+*.obj
+*.pch
+*.pdb
+*.pgc
+*.pgd
+*.rsp
+*.sbr
+*.tlb
+*.tli
+*.tlh
+*.tmp
+*.tmp_proj
+*.log
+*.vspscc
+*.vssscc
+.builds
+*.pidb
+*.svclog
+*.scc
+
+# Code Analysis
+*.dll.RoslynCA.json
+
+# Profiling
+*.psess
+*.vsp
+*.vspx
+*.sap
+
+# Alat pihak ketiga (3rd Party Tools)
+*.[Pp]ublish.xml
+*.pubxml.user
+*.publishsettings
+# ReSharper
+_ReSharper*/
+*.[Rr]e[Ss]harper
+*.DotSettings.user
+# Rider
+.idea/
+
+# OS generated files
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+# macOS
+.DS_Store
+# Linux
+*~
+
+# File sensitif yang tidak boleh di-commit (Best Practice)
+# Contoh: appsettings.Development.json jika mengandung kunci API atau password
+# Un-comment baris di bawah jika Anda menggunakan file seperti itu.
+# appsettings.Development.json
+# local.settings.json
