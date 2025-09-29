@@ -1,11 +1,8 @@
-﻿// ChatMessage.cs
-// File ini harus ada di KEDUA proyek (ChatServer dan ChatClient)
-
+﻿
 using System.Text.Json.Serialization;
 
 namespace TcpSimpleChat1.Protocols
 {
-    // Enum untuk mendefinisikan tipe pesan
     public enum MessageType
     {
         Message,

@@ -1,125 +1,171 @@
-﻿// Program.cs di proyek ChatServer
-using System;
-using System.Collections.Concurrent;
+﻿using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
-using System.Text;
-using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
-//using TcpSimpleChat1.Protocols;
-using TcpSimpleChat1.Protocols;
 
-class Server
+public class ChatServer
 {
-    // Koleksi thread-safe untuk menyimpan client yang terhubung (Username -> TcpClient)
-    private static readonly ConcurrentDictionary<string, TcpClient> clients = new();
+    // Menyimpan semua klien yang terhubung dengan format <username, TcpClient>
+    private static readonly Dictionary<string, TcpClient> connectedClients = new Dictionary<string, TcpClient>();
+    private static readonly object lockObject = new object(); // Untuk thread-safety
 
-    static async Task Main(string[] args)
+    public static void Main(string[] args)
     {
-        IPAddress ipAddress = IPAddress.Any; // Menerima koneksi dari IP manapun
-        int port = 5000;
-        var listener = new TcpListener(ipAddress, port);
-        listener.Start();
-        Console.WriteLine($"Server dimulai di port {port}. Menunggu koneksi...");
+        // Gunakan IPAddress.Any agar bisa diakses dari komputer lain di jaringan yang sama
+        int port = 13000;
+        TcpListener server = new TcpListener(IPAddress.Any, port);
+        server.Start();
+        Console.WriteLine($"Server started on port {port}. Waiting for connections...");
+        LogToFile("Server started.");
 
         while (true)
         {
-            // Menerima koneksi client secara asynchronous
-            TcpClient client = await listener.AcceptTcpClientAsync();
-
-            // Setiap client akan ditangani oleh Task-nya sendiri
-            _ = HandleClientAsync(client);
+            TcpClient client = server.AcceptTcpClient();
+            // Setiap klien akan ditangani oleh thread terpisah
+            Thread clientThread = new Thread(() => HandleClient(client));
+            clientThread.Start();
         }
     }
 
-    static async Task HandleClientAsync(TcpClient tcpClient)
+    private static void HandleClient(TcpClient tcpClient)
     {
-        Console.WriteLine("Client baru terhubung.");
         NetworkStream stream = tcpClient.GetStream();
-        string clientUsername = string.Empty;
+        StreamReader reader = new StreamReader(stream);
+        StreamWriter writer = new StreamWriter(stream) { AutoFlush = true };
+        string username = null;
 
         try
         {
-            var buffer = new byte[4096];
-            int bytesRead;
-
-            // Loop untuk terus membaca data dari client
-            while ((bytesRead = await stream.ReadAsync(buffer, 0, buffer.Length)) > 0)
+            // 1. Proses validasi username unik
+            username = reader.ReadLine();
+            lock (lockObject)
             {
-                string jsonString = Encoding.UTF8.GetString(buffer, 0, bytesRead);
-
-                // Coba deserialisasi pesan
-                var message = JsonSerializer.Deserialize<ChatMessage>(jsonString);
-
-                if (message == null) continue;
-
-                if (message.Type == MessageType.Join)
+                while (string.IsNullOrEmpty(username) || connectedClients.ContainsKey(username))
                 {
-                    // Jika client baru bergabung, simpan username dan koneksinya
-                    clientUsername = message.From!;
-                    clients.TryAdd(clientUsername, tcpClient);
-                    Console.WriteLine($"{clientUsername} telah bergabung.");
-
-                    // Broadcast pesan join ke semua client
-                    var joinMessage = new ChatMessage
-                    {
-                        Type = MessageType.System,
-                        Text = $"{clientUsername} telah bergabung.",
-                        Timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
-                    };
-                    await BroadcastMessageAsync(joinMessage);
+                    writer.WriteLine("SYSTEM_ERROR:Username is invalid or already taken.");
+                    username = reader.ReadLine();
                 }
-                else if (message.Type == MessageType.Message)
+                connectedClients.Add(username, tcpClient);
+            }
+
+            // 2. Kirim notifikasi join dan update daftar user ke semua klien
+            string connectMsg = $"{username} has connected.";
+            Console.WriteLine(connectMsg);
+            LogToFile(connectMsg);
+            BroadcastMessage($"SYSTEM_MSG:{username} has joined the chat.", username);
+            BroadcastUserList();
+
+            // 3. Loop untuk membaca pesan dari klien
+            string message;
+            while ((message = reader.ReadLine()) != null)
+            {
+                if (message.StartsWith("PRIVATE_MSG:"))
                 {
-                    // Jika ini adalah pesan biasa, broadcast ke semua client
-                    Console.WriteLine($"Pesan dari {message.From}: {message.Text}");
-                    await BroadcastMessageAsync(message);
+                    HandlePrivateMessage(message, username);
+                }
+                else
+                {
+                    string publicMsg = $"{username}: {message}";
+                    Console.WriteLine(publicMsg);
+                    LogToFile($"Broadcast from {username}: {message}");
+                    BroadcastMessage(publicMsg, null);
                 }
             }
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"Error: {ex.Message}");
+            Console.WriteLine($"Error with client {username ?? "UNKNOWN"}: {ex.Message}");
+            LogToFile($"ERROR with client {username ?? "UNKNOWN"}: {ex.Message}");
         }
         finally
         {
-            // Jika client terputus
-            if (!string.IsNullOrEmpty(clientUsername))
+            // 4. Proses disconnect: hapus user dan kirim notifikasi leave
+            if (username != null)
             {
-                clients.TryRemove(clientUsername, out _);
-                Console.WriteLine($"{clientUsername} telah keluar.");
-
-                // Broadcast pesan keluar ke semua client yang tersisa
-                var leaveMessage = new ChatMessage
+                lock (lockObject)
                 {
-                    Type = MessageType.System,
-                    Text = $"{clientUsername} telah keluar.",
-                    Timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
-                };
-                await BroadcastMessageAsync(leaveMessage);
+                    connectedClients.Remove(username);
+                }
+                string disconnectMsg = $"{username} has disconnected.";
+                Console.WriteLine(disconnectMsg);
+                LogToFile(disconnectMsg);
+                BroadcastMessage($"SYSTEM_MSG:{username} has left the chat.", null);
+                BroadcastUserList();
             }
             tcpClient.Close();
         }
     }
 
-    static async Task BroadcastMessageAsync(ChatMessage message)
+    private static void BroadcastMessage(string message, string excludeUsername)
     {
-        string jsonString = JsonSerializer.Serialize(message);
-        byte[] messageBytes = Encoding.UTF8.GetBytes(jsonString);
-
-        // Kirim pesan ke setiap client yang terhubung
-        foreach (var client in clients.Values)
+        lock (lockObject)
         {
-            try
+            foreach (var client in connectedClients)
             {
-                NetworkStream stream = client.GetStream();
-                await stream.WriteAsync(messageBytes, 0, messageBytes.Length);
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"Gagal mengirim ke client: {ex.Message}");
-                // (Di sini bisa ditambahkan logika untuk menghapus client yang error)
+                if (client.Key != excludeUsername)
+                {
+                    try
+                    {
+                        StreamWriter writer = new StreamWriter(client.Value.GetStream()) { AutoFlush = true };
+                        writer.WriteLine(message);
+                    }
+                    catch { /* Jika client sudah disconnect, abaikan */ }
+                }
             }
         }
+    }
+
+    private static void BroadcastUserList()
+    {
+        lock (lockObject)
+        {
+            string userListPayload = "USER_LIST:" + string.Join(",", connectedClients.Keys);
+            BroadcastMessage(userListPayload, null);
+        }
+    }
+
+    private static void HandlePrivateMessage(string message, string sender)
+    {
+        try
+        {
+            string[] parts = message.Split(new char[] { ':' }, 3);
+            string recipient = parts[1];
+            string privateContent = parts[2];
+
+            LogToFile($"Private message from {sender} to {recipient}: {privateContent}");
+
+            lock (lockObject)
+            {
+                // Kirim ke penerima
+                if (connectedClients.ContainsKey(recipient))
+                {
+                    var recipientClient = connectedClients[recipient];
+                    StreamWriter writer = new StreamWriter(recipientClient.GetStream()) { AutoFlush = true };
+                    writer.WriteLine($"PRIVATE_FROM:{sender}:{privateContent}");
+                }
+
+                // Kirim konfirmasi balik ke pengirim
+                var senderClient = connectedClients[sender];
+                StreamWriter senderWriter = new StreamWriter(senderClient.GetStream()) { AutoFlush = true };
+                senderWriter.WriteLine($"PM_TO:{recipient}:{privateContent}");
+            }
+        }
+        catch (Exception ex)
+        {
+            LogToFile($"ERROR handling private message: {ex.Message}");
+        }
+    }
+
+    private static void LogToFile(string logMessage)
+    {
+        try
+        {
+            File.AppendAllText("server_log.txt", $"[{DateTime.Now:G}] {logMessage}{Environment.NewLine}");
+        }
+        catch { /* Abaikan jika gagal logging */ }
     }
 }

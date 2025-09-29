@@ -1,214 +1,182 @@
-﻿// MainWindow.xaml.cs di proyek ChatClient
+﻿using System;
+using System.Collections.ObjectModel;
+using System.IO;
 using System.Net.Sockets;
-using System.Text;
-using System.Text.Json;
+using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Documents;
 using System.Windows.Input;
-//using SimpleTcpChat.Protocols;
-using TcpSimpleChat1.Protocols;
 
-namespace ChatClient
+namespace WpfChatClient // SESUAIKAN DENGAN NAMESPACE PROYEK ANDA
 {
     public partial class MainWindow : Window
     {
-        private TcpClient? _client;
-        private NetworkStream? _stream;
-        private CancellationTokenSource _cancellationTokenSource = new();
+        private TcpClient client;
+        private StreamReader reader;
+        private StreamWriter writer;
+        public ObservableCollection<string> OnlineUsers { get; set; }
 
         public MainWindow()
         {
             InitializeComponent();
+            OnlineUsers = new ObservableCollection<string>();
+            onlineUsersListView.ItemsSource = OnlineUsers;
         }
 
         private async void ConnectButton_Click(object sender, RoutedEventArgs e)
         {
-            if (_client?.Connected ?? false)
+            if (client == null || !client.Connected)
             {
-                AddMessageToChat("System", "Sudah terhubung.");
-                return;
-            }
-
-            string ip = IpAddressTextBox.Text;
-            if (!int.TryParse(PortTextBox.Text, out int port))
-            {
-                MessageBox.Show("Port tidak valid.");
-                return;
-            }
-            string username = UsernameTextBox.Text;
-            if (string.IsNullOrWhiteSpace(username))
-            {
-                MessageBox.Show("Username tidak boleh kosong.");
-                return;
-            }
-
-            try
-            {
-                _client = new TcpClient();
-                await _client.ConnectAsync(ip, port);
-                _stream = _client.GetStream();
-                _cancellationTokenSource = new CancellationTokenSource();
-
-                // Kirim pesan "Join" ke server
-                var joinMessage = new ChatMessage
+                try
                 {
-                    Type = MessageType.Join,
-                    From = username,
-                    Timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
-                };
-                await SendMessageAsync(joinMessage);
+                    string username = usernameTextBox.Text;
+                    string serverIp = serverIpTextBox.Text;
+                    if (string.IsNullOrWhiteSpace(username) || string.IsNullOrWhiteSpace(serverIp))
+                    {
+                        MessageBox.Show("Server IP and Username cannot be empty.");
+                        return;
+                    }
 
-                // Mulai mendengarkan pesan dari server di background
-                _ = ListenForMessagesAsync(_cancellationTokenSource.Token);
+                    client = new TcpClient();
+                    await client.ConnectAsync(serverIp, 13000);
 
-                UpdateUiOnConnection(true, username);
-                AddMessageToChat("System", "Berhasil terhubung ke server.");
+                    var stream = client.GetStream();
+                    reader = new StreamReader(stream);
+                    writer = new StreamWriter(stream) { AutoFlush = true };
+
+                    Task.Run(() => ListenForMessages());
+
+                    await writer.WriteLineAsync(username);
+
+                    // UI Updates after successful connection
+                    connectButton.Content = "Disconnect";
+                    serverIpTextBox.IsEnabled = false;
+                    usernameTextBox.IsEnabled = false;
+                    messageTextBox.IsEnabled = true;
+                    sendButton.IsEnabled = true;
+                }
+                catch (Exception ex)
+                {
+                    AppendMessageToChatLog("Failed to connect: " + ex.Message);
+                    client = null;
+                }
             }
-            catch (Exception ex)
+            else
             {
-                MessageBox.Show($"Gagal terhubung: {ex.Message}");
-                _client?.Close();
+                Disconnect();
             }
         }
 
-        private async Task ListenForMessagesAsync(CancellationToken token)
+        private async Task ListenForMessages()
         {
-            if (_stream == null) return;
-            var buffer = new byte[4096];
-
             try
             {
-                while (!token.IsCancellationRequested)
+                string serverMessage;
+                while ((serverMessage = await reader.ReadLineAsync()) != null)
                 {
-                    int bytesRead = await _stream.ReadAsync(buffer, 0, buffer.Length, token);
-                    if (bytesRead == 0)
-                    {
-                        // Server menutup koneksi
-                        break;
-                    }
-                    string jsonString = Encoding.UTF8.GetString(buffer, 0, bytesRead);
-                    var message = JsonSerializer.Deserialize<ChatMessage>(jsonString);
-
-                    if (message != null)
-                    {
-                        // Update UI dari thread yang benar
-                        Application.Current.Dispatcher.Invoke(() =>
-                        {
-                            if (message.Type == MessageType.System)
-                            {
-                                AddMessageToChat("System", message.Text!);
-                            }
-                            else
-                            {
-                                AddMessageToChat(message.From!, message.Text!);
-                            }
-                        });
-                    }
+                    Application.Current.Dispatcher.Invoke(() => ProcessServerMessage(serverMessage));
                 }
             }
-            catch (OperationCanceledException)
-            {
-                // Ini normal terjadi saat disconnect, abaikan saja.
-            }
-            catch (Exception ex)
+            catch
             {
                 Application.Current.Dispatcher.Invoke(() =>
                 {
-                    AddMessageToChat("System", $"Koneksi terputus: {ex.Message}");
-                    UpdateUiOnConnection(false, "");
-                });
-            }
-            finally
-            {
-                // Cleanup
-                Application.Current.Dispatcher.Invoke(() =>
-                {
-                    AddMessageToChat("System", "Koneksi telah ditutup.");
+                    AppendMessageToChatLog("Server connection lost.");
                     Disconnect();
                 });
             }
         }
 
-        private async void SendButton_Click(object sender, RoutedEventArgs e)
+        private void ProcessServerMessage(string message)
         {
-            await SendChatMessage();
+            if (message.StartsWith("USER_LIST:"))
+            {
+                string[] users = message.Substring(10).Split(',');
+                OnlineUsers.Clear();
+                foreach (var user in users) { OnlineUsers.Add(user); }
+            }
+            else if (message.StartsWith("SYSTEM_MSG:"))
+            {
+                AppendMessageToChatLog($"[System]: {message.Substring(11)}");
+            }
+            else if (message.StartsWith("SYSTEM_ERROR:"))
+            {
+                MessageBox.Show(message.Substring(13));
+                Disconnect();
+            }
+            else if (message.StartsWith("PRIVATE_FROM:"))
+            {
+                var parts = message.Split(new[] { ':' }, 3);
+                AppendMessageToChatLog($"[PM from {parts[1]}]: {parts[2]}");
+            }
+            else if (message.StartsWith("PM_TO:"))
+            {
+                var parts = message.Split(new[] { ':' }, 3);
+                AppendMessageToChatLog($"[You -> {parts[1]}]: {parts[2]}");
+            }
+            else
+            {
+                AppendMessageToChatLog(message);
+            }
         }
 
+        private async void SendButton_Click(object sender, RoutedEventArgs e) => await SendMessage();
         private async void MessageTextBox_KeyDown(object sender, KeyEventArgs e)
         {
-            if (e.Key == Key.Enter)
-            {
-                await SendChatMessage();
-            }
+            if (e.Key == Key.Enter) await SendMessage();
         }
 
-        private async Task SendChatMessage()
+        private async Task SendMessage()
         {
-            if (string.IsNullOrWhiteSpace(MessageTextBox.Text) || _client == null || !_client.Connected)
-                return;
+            if (client == null || !client.Connected || string.IsNullOrWhiteSpace(messageTextBox.Text)) return;
 
-            var message = new ChatMessage
+            string message = messageTextBox.Text;
+            if (message.StartsWith("/w "))
             {
-                Type = MessageType.Message,
-                From = UsernameTextBox.Text,
-                Text = MessageTextBox.Text,
-                Timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
-            };
-
-            await SendMessageAsync(message);
-            MessageTextBox.Clear();
-        }
-
-        private async Task SendMessageAsync(ChatMessage message)
-        {
-            if (_stream == null) return;
-            try
-            {
-                string jsonString = JsonSerializer.Serialize(message);
-                byte[] messageBytes = Encoding.UTF8.GetBytes(jsonString);
-                await _stream.WriteAsync(messageBytes, 0, messageBytes.Length);
+                string[] parts = message.Split(new char[] { ' ' }, 3);
+                if (parts.Length == 3)
+                {
+                    await writer.WriteLineAsync($"PRIVATE_MSG:{parts[1]}:{parts[2]}");
+                }
+                else
+                {
+                    AppendMessageToChatLog("[System]: Invalid PM format. Use: /w <username> <message>");
+                }
             }
-            catch (Exception ex)
+            else
             {
-                AddMessageToChat("System", $"Gagal mengirim pesan: {ex.Message}");
+                await writer.WriteLineAsync(message);
             }
-        }
-
-        private void DisconnectButton_Click(object sender, RoutedEventArgs e)
-        {
-            Disconnect();
+            messageTextBox.Clear();
         }
 
         private void Disconnect()
         {
-            _cancellationTokenSource.Cancel();
-            _stream?.Close();
-            _client?.Close();
-            UpdateUiOnConnection(false, UsernameTextBox.Text);
-            AddMessageToChat("System", "Anda telah disconnect.");
+            client?.Close();
+            client = null;
+            reader = null;
+            writer = null;
+            OnlineUsers.Clear();
+
+            // Restore UI to initial state
+            connectButton.Content = "Connect";
+            serverIpTextBox.IsEnabled = true;
+            usernameTextBox.IsEnabled = true;
+            messageTextBox.IsEnabled = false;
+            sendButton.IsEnabled = false;
         }
 
-        // Helper untuk update UI
-        private void AddMessageToChat(string sender, string message)
+        private void Window_Closing(object sender, System.ComponentModel.CancelEventArgs e) => Disconnect();
+
+        private void AppendMessageToChatLog(string message)
         {
-            string timestamp = DateTime.Now.ToString("HH:mm:ss");
-            // Cek untuk memastikan pesan tidak mengandung karakter aneh/null
-            string cleanMessage = new string(message.Where(c => !char.IsControl(c)).ToArray());
-            ChatListBox.Items.Add($"[{timestamp}] {sender}: {cleanMessage}");
-            ChatListBox.ScrollIntoView(ChatListBox.Items[ChatListBox.Items.Count - 1]);
-        }
-
-        private void UpdateUiOnConnection(bool isConnected, string username)
-        {
-            IpAddressTextBox.IsEnabled = !isConnected;
-            PortTextBox.IsEnabled = !isConnected;
-            UsernameTextBox.IsEnabled = !isConnected;
-            ConnectButton.IsEnabled = !isConnected;
-
-            DisconnectButton.IsEnabled = isConnected;
-            SendButton.IsEnabled = isConnected;
-            MessageTextBox.IsEnabled = isConnected;
-
-            Title = isConnected ? $"Chat Client - {username}" : "Simple TCP Chat Client";
+            chatLogRichTextBox.AppendText(message + Environment.NewLine);
+            chatLogRichTextBox.ScrollToEnd();
+            try
+            {
+                File.AppendAllText("chat_history.log", $"[{DateTime.Now:G}] {message}{Environment.NewLine}");
+            }
+            catch { /* Abaikan jika gagal logging */ }
         }
     }
 }
