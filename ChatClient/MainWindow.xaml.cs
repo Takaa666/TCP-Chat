@@ -4,8 +4,10 @@ using System.IO;
 using System.Net.Sockets;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
+using System.Windows.Media;
 
 namespace WpfChatClient // SESUAIKAN DENGAN NAMESPACE PROYEK ANDA
 {
@@ -15,6 +17,7 @@ namespace WpfChatClient // SESUAIKAN DENGAN NAMESPACE PROYEK ANDA
         private StreamReader reader;
         private StreamWriter writer;
         public ObservableCollection<string> OnlineUsers { get; set; }
+        private bool isDarkMode = false;
 
         public MainWindow()
         {
@@ -48,7 +51,6 @@ namespace WpfChatClient // SESUAIKAN DENGAN NAMESPACE PROYEK ANDA
 
                     await writer.WriteLineAsync(username);
 
-                    // UI Updates after successful connection
                     connectButton.Content = "Disconnect";
                     serverIpTextBox.IsEnabled = false;
                     usernameTextBox.IsEnabled = false;
@@ -150,6 +152,18 @@ namespace WpfChatClient // SESUAIKAN DENGAN NAMESPACE PROYEK ANDA
             messageTextBox.Clear();
         }
 
+        private void OnlineUsersListView_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+        {
+            string selectedUser = onlineUsersListView.SelectedItem as string;
+
+            if (!string.IsNullOrEmpty(selectedUser) && selectedUser != usernameTextBox.Text)
+            {
+                messageTextBox.Text = $"/w {selectedUser} ";
+                messageTextBox.Focus();
+                messageTextBox.CaretIndex = messageTextBox.Text.Length;
+            }
+        }
+
         private void Disconnect()
         {
             client?.Close();
@@ -158,7 +172,6 @@ namespace WpfChatClient // SESUAIKAN DENGAN NAMESPACE PROYEK ANDA
             writer = null;
             OnlineUsers.Clear();
 
-            // Restore UI to initial state
             connectButton.Content = "Connect";
             serverIpTextBox.IsEnabled = true;
             usernameTextBox.IsEnabled = true;
@@ -177,6 +190,51 @@ namespace WpfChatClient // SESUAIKAN DENGAN NAMESPACE PROYEK ANDA
                 File.AppendAllText("chat_history.log", $"[{DateTime.Now:G}] {message}{Environment.NewLine}");
             }
             catch { /* Abaikan jika gagal logging */ }
+        }
+
+        private void ThemeToggleButton_Click(object sender, RoutedEventArgs e)
+        {
+            isDarkMode = !isDarkMode;
+            if (isDarkMode)
+            {
+                ApplyDarkMode();
+            }
+            else
+            {
+                ApplyLightMode();
+            }
+        }
+
+        private void ApplyDarkMode()
+        {
+            var background = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#FF2D2D30"));
+            var foreground = new SolidColorBrush(Colors.White);
+            var lighterBackground = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#FF3F3F46"));
+
+            MainGrid.Background = background;
+            chatLogRichTextBox.Background = lighterBackground;
+            chatLogRichTextBox.Foreground = foreground;
+            onlineUsersListView.Background = lighterBackground;
+            onlineUsersListView.Foreground = foreground;
+            ServerIpLabel.Foreground = foreground;
+            UsernameLabel.Foreground = foreground;
+            OnlineUsersLabel.Foreground = foreground;
+
+            ThemeToggleButton.Content = "☀️";
+        }
+
+        private void ApplyLightMode()
+        {
+            MainGrid.Background = new SolidColorBrush(Colors.White);
+            chatLogRichTextBox.Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#FFE8E8E8"));
+            chatLogRichTextBox.Foreground = new SolidColorBrush(Colors.Black);
+            onlineUsersListView.Background = new SolidColorBrush(Colors.White);
+            onlineUsersListView.Foreground = new SolidColorBrush(Colors.Black);
+            ServerIpLabel.Foreground = new SolidColorBrush(Colors.Black);
+            UsernameLabel.Foreground = new SolidColorBrush(Colors.Black);
+            OnlineUsersLabel.Foreground = new SolidColorBrush(Colors.Black);
+
+            ThemeToggleButton.Content = "🌙";
         }
     }
 }
